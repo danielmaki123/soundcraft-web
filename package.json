@@ -1,0 +1,17 @@
+{
+  "name": "soundcraft-web-standalone",
+  "version": "0.21.0",
+  "private": true,
+  "description": "Deployment, PWA and end-to-end test tooling for the standalone SoundCraft web app",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "assemble:web": "node scripts/assemble-web.mjs",
+    "test:e2e": "node tests/e2e/run.mjs dist/web"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

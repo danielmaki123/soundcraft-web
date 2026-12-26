@@ -11,6 +11,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::JsCast as _;
 
+use crate::persist::{self, Persist};
+
 const CANVAS_ID: &str = "soundcraft_canvas";
 const LOADING_ID: &str = "soundcraft_loading";
 
@@ -35,8 +37,23 @@ pub fn start() {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");
             return;
         };
+        let search = query();
+        let start_empty = search.contains("empty");
+        let restored = if start_empty {
+            None
+        } else {
+            match persist::restore().await {
+                Ok(restored) => restored,
+                Err(error) => {
+                    log::warn!("local autosave could not be restored: {error}");
+                    persist::set_restore_error(&error);
+                    None
+                }
+            }
+        };
+        let restored = Rc::new(RefCell::new(restored));
         let mut options = eframe::WebOptions::default();
-        if query().contains("webgl")
+        if search.contains("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
@@ -50,10 +67,20 @@ pub fn start() {
                         log::info!("soundcraft-web: wgpu backend {:?}", rs.adapter.get_info().backend);
                     }
                     soundcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-                    let engine = if query().contains("empty") { Engine::default() } else { soundcraft_engine::demo::demo_engine() };
+                    let (engine, persist) = match restored.borrow_mut().take() {
+                        Some(restored) => {
+                            let (engine, persist, notice) = restored.into_parts();
+                            persist::set_restored_status(&notice);
+                            (engine, persist)
+                        }
+                        None => {
+                            let engine = if start_empty { Engine::default() } else { soundcraft_engine::demo::demo_engine() };
+                            (engine, Persist::new())
+                        }
+                    };
                     let player = soundcraft_playback::Player::new(Arc::new(engine.session().clone()));
                     let app = SoundApp::new(engine, Some(player), Services::default()).with_control(crate::api::install(cc.egui_ctx.clone()));
-                    Ok(Box::new(WebShell { app, inbox: Rc::default(), samples: Rc::default() }))
+                    Ok(Box::new(WebShell { app, inbox: Rc::default(), samples: Rc::default(), persist }))
                 }),
             )
             .await;
@@ -129,6 +156,7 @@ struct WebShell {
     app: SoundApp,
     inbox: Inbox,
     samples: SampleInbox,
+    persist: Persist,
 }
 
 impl WebShell {
@@ -243,6 +271,7 @@ impl eframe::App for WebShell {
         // A prompt opened during this frame becomes a picker on the next one.
         self.take_path_prompt(ctx);
         self.app.close_path(ctx);
+        self.persist.tick(&self.app.engine, ctx);
     }
 
     /// Forward raw input to the shared app hook so scripted gestures and host-key protection behave like the desktop
@@ -285,6 +314,9 @@ fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
     document.body().ok_or("no body")?.append_child(&a).map_err(js)?;
     a.click();
     a.remove();
+    // Save writes `.scraftz` bundles. Keep a browser-local copy in addition to the download so
+    // closing the tab does not lose the project the person just saved.
+    persist::remember_bundle(name, bytes);
     // Revoke after the click was dispatched; the download keeps its own reference.
     let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
         let _ = web_sys::Url::revoke_object_url(&url);

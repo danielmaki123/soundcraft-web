@@ -6966,6 +6966,7 @@ dependencies = [
  "js-sys",
  "log",
  "rfd",
+ "serde",
  "serde_json",
  "soundcraft-engine",
  "soundcraft-model",
