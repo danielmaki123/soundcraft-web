@@ -10,6 +10,8 @@
 
 Este repositorio es un **fork de despliegue**, no una variante de SoundCraft. La aplicación que se publica es el `apps/soundcraft-web` oficial, sin cambios en `apps/`, `crates/`, el motor de audio ni la interfaz.
 
+![SoundCraft Web oficial en producción](docs/images/standalone-web-official.png)
+
 Los únicos archivos añadidos al upstream son:
 
 | Archivo | Para qué sirve |
@@ -22,12 +24,12 @@ El workflow no parchea el proyecto: ejecuta `trunk build --release` en `apps/sou
 
 ## Verificación
 
-- **Prueba oficial del upstream:** `node apps/soundcraft-web/tests/page-api.mjs dist/web` en GitHub Actions (Chromium/Playwright), contra el artefacto estático que después se despliega.
+- **CI/CD (run `52008150421`, commit de despliegue `6b3f90c`):** build, prueba oficial y deploy correctos. La prueba del upstream `node apps/soundcraft-web/tests/page-api.mjs dist/web` pasó en Chromium/Playwright contra el mismo artefacto estático que después se desplegó.
 - **Origen del código:** el workflow solo se dispara para cambios en `apps/`, `crates/`, assets, Cargo o el propio workflow; `main` se mantiene como upstream más los tres archivos de despliegue.
 - **Producción:** el despliegue de Vercel se considera válido solo si la URL permanente devuelve `version.json` con el mismo commit de GitHub que pasó las pruebas.
-- **Pruebas manuales de producción:** carga de la demo oficial, reproducción WebAudio, edición, mezclador, efectos integrados, MIDI secuenciado, importación/exportación y guardado `.scraftz` mediante los comandos públicos de la app.
+- **Comprobación de producción (6/6):** carga la demo oficial (9 pistas, 5 fuentes cargadas), cero service workers, sin manifest ni script de PWA personalizado; la reproducción WebAudio avanza el transporte; mezclador, mover/deshacer y edición de notas MIDI funcionan; al recargar sin guardar vuelve a la demo oficial (no hay autosave añadido); `Save Session` descarga un `.scraftz` válido; sin errores de página.
 
-El resultado concreto de la última ejecución se enlaza desde la sección de estado de producción de la respuesta de entrega. Para repetir la comprobación:
+Producción sirve el commit `6b3f90c`; su árbol de aplicación coincide con el upstream `3046052` (`git diff upstream/main HEAD -- apps crates` vacío). Para repetir la comprobación:
 
 ```sh
 curl -fsSL https://soundcraft-web-pwa.vercel.app/version.json
