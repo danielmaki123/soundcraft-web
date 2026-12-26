@@ -1,0 +1,145 @@
+name: SoundCraft Web deployment
+
+# Deployment-only fork: build the official apps/soundcraft-web unchanged, run its own page API
+# test, then publish dist/web to Vercel. The workflow name is kept short so it is easy to find in
+# the Actions tab; the app itself is not modified by this fork.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'crates/**'
+      - 'assets/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'deploy/**'
+      - '.github/workflows/web-pwa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soundcraft-web-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build official SoundCraft WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust with the WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: soundcraft-web-upstream
+
+      - name: Install Trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.3
+
+      - name: Build the official web app
+        run: (cd apps/soundcraft-web && trunk build --release)
+
+      - name: Add deployment metadata only
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -f dist/web/index.html
+          cp deploy/vercel.json dist/web/vercel.json
+          node - <<'NODE'
+          const fs = require('node:fs');
+          fs.writeFileSync('dist/web/version.json', JSON.stringify({
+            name: 'soundcraft-web',
+            commit: process.env.GITHUB_SHA,
+            buildId: process.env.GITHUB_SHA.slice(0, 12),
+            builtAt: new Date().toISOString(),
+            repository: `https://github.com/${process.env.GITHUB_REPOSITORY}`,
+            upstream: 'https://github.com/storytold/soundcraft',
+          }, null, 2) + '\n');
+          NODE
+          find dist/web -maxdepth 1 -type f -printf '| `%f` | %s |\n' | sort >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload static site
+        uses: actions/upload-artifact@v4
+        with:
+          name: soundcraft-web-dist
+          path: dist/web
+          if-no-files-found: error
+          retention-days: 7
+
+  e2e:
+    name: Official web page API test (Chromium)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Playwright
+        run: |
+          npm install --no-save --no-package-lock playwright@1.66.1
+          npx playwright install --with-deps chromium
+
+      - name: Download built site
+        uses: actions/download-artifact@v4
+        with:
+          name: soundcraft-web-dist
+          path: dist/web
+
+      - name: Run upstream's own web page API test
+        run: node apps/soundcraft-web/tests/page-api.mjs dist/web
+
+  deploy:
+    name: Deploy official build to Vercel
+    needs: [build, e2e]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://soundcraft-web-pwa.vercel.app
+    steps:
+      - name: Download tested static site
+        uses: actions/download-artifact@v4
+        with:
+          name: soundcraft-web-dist
+          path: dist/web
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Deploy without rebuilding
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          npm install --global vercel@54.0.0
+          vercel deploy dist/web --prod --yes --token "$VERCEL_TOKEN" 2>&1 | tee /tmp/vercel-deploy.log
+          URL=$(grep -Eo 'https://[^[:space:]]+' /tmp/vercel-deploy.log | tail -n 1)
+          curl -fsSL "$URL/version.json" | tee /tmp/deployed-version.json
+          node -e "const v=require('/tmp/deployed-version.json'); if(v.commit!==process.env.GITHUB_SHA) { console.error('wrong commit deployed',v.commit); process.exit(1) }"
+
+      - name: Verify the permanent production URL
+        run: |
+          set -euo pipefail
+          curl -fsSL https://soundcraft-web-pwa.vercel.app/version.json | tee /tmp/production-version.json
+          node -e "const v=require('/tmp/production-version.json'); if(v.commit!==process.env.GITHUB_SHA) { console.error('production points to another commit',v.commit); process.exit(1) }"
